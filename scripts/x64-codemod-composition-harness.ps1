@@ -84,7 +84,7 @@ function Assert-PatchedRuntime {
     })
 
     if ($failed.Count -gt 0) {
-        throw "Codemod composition failed for $OrderName: $($failed -join ', ')"
+        throw "Codemod composition failed for ${OrderName}: $($failed -join ', ')"
     }
 }
 

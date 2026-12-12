@@ -8,9 +8,32 @@ function Ensure-VmReadyForCapture {
 }
 function Start-Sleep {
     param([int]$Seconds, [int]$Milliseconds)
+    $script:sleepCalls++
 }
+
+# Exercise the real process wrapper before replacing it with the capture mock.
+# A child PowerShell process emits a retryable lock error and exits nonzero.
+$vbox = Join-Path $PSHOME 'powershell.exe'
+$arguments = @('-NoProfile', '-NonInteractive', '-Command', "Write-Output 'already locked for a session'; exit 1")
+foreach ($noRetry in @($true, $false)) {
+    $script:sleepCalls = 0
+    $failed = $false
+    try {
+        Invoke-VBoxManage -Arguments $arguments -Attempt 4 -TimeoutSeconds 20 -NoRetry:$noRetry | Out-Null
+    } catch {
+        $failed = $true
+        if ($_.Exception.Message -notmatch 'already locked for a session') { throw }
+    }
+    $expectedSleeps = if ($noRetry) { 0 } else { 1 }
+    if (-not $failed -or $script:sleepCalls -ne $expectedSleeps) {
+        throw "Process retry policy failed: NoRetry=$noRetry, sleeps=$script:sleepCalls"
+    }
+}
+Write-Host 'PASS: process retry policy (single attempt and normal lock retry)'
+
 function Invoke-VBoxManage {
-    param([string[]]$Arguments, [int]$TimeoutSeconds)
+    param([string[]]$Arguments, [int]$TimeoutSeconds, [switch]$NoRetry)
+    if (-not $NoRetry) { throw 'Capture must disable internal retries' }
     if ($Arguments[2] -ne 'screenshotpng') { throw 'Unexpected VM command' }
     $script:attempts++
     $path = $Arguments[3]
@@ -74,4 +97,4 @@ try {
 } finally {
     Remove-Item -LiteralPath $directory -Recurse -Force
 }
-Write-Host 'All 5 screenshot publication cases passed.'
+Write-Host 'All 5 screenshot publication cases and process retry checks passed.'

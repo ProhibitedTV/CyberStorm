@@ -86,7 +86,8 @@ function Invoke-VBoxManage {
     param(
         [string[]]$Arguments,
         [int]$Attempt = 0,
-        [int]$TimeoutSeconds = 30
+        [int]$TimeoutSeconds = 30,
+        [switch]$NoRetry
     )
 
     $capturedLines = New-Object 'System.Collections.Generic.List[string]'
@@ -146,12 +147,12 @@ function Invoke-VBoxManage {
     }
 
     $message = $capturedLines -join [Environment]::NewLine
-    if ($Attempt -lt 5 -and (Test-VBoxTransientLockMessage -Message $message)) {
+    if (-not $NoRetry -and $Attempt -lt 5 -and (Test-VBoxTransientLockMessage -Message $message)) {
         Start-Sleep -Seconds (1 + $Attempt)
         return Invoke-VBoxManage -Arguments $Arguments -Attempt ($Attempt + 1) -TimeoutSeconds $TimeoutSeconds
     }
 
-    if ($Attempt -lt 3 -and (Test-VBoxBootstrapFailureMessage -Message $message)) {
+    if (-not $NoRetry -and $Attempt -lt 3 -and (Test-VBoxBootstrapFailureMessage -Message $message)) {
         Restart-VBoxBootstrapServices
         Start-Sleep -Seconds (2 + ($Attempt * 3))
         return Invoke-VBoxManage -Arguments $Arguments -Attempt ($Attempt + 1) -TimeoutSeconds $TimeoutSeconds
@@ -242,7 +243,9 @@ function Invoke-VmScreenshot {
         $candidate = Join-Path $directory ('.vbox-capture-{0}.png' -f [Guid]::NewGuid().ToString('N'))
         try {
             Ensure-VmReadyForCapture -Name $Name -Context ("{0} capture-ready probe" -f $Context)
-            Invoke-VBoxManage -Arguments @('controlvm', $Name, 'screenshotpng', $candidate) -TimeoutSeconds 45 | Out-Null
+            # Only the outer loop may retry captures: internal retries would reuse
+            # the candidate and could accept bytes written by a failed command.
+            Invoke-VBoxManage -Arguments @('controlvm', $Name, 'screenshotpng', $candidate) -TimeoutSeconds 45 -NoRetry | Out-Null
 
             # Only inspect output after VBoxManage returns successfully.
             for ($fileAttempt = 0; $fileAttempt -lt 20; $fileAttempt++) {

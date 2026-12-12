@@ -1,0 +1,44 @@
+name: Combat offline validation
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [anchors, combat, legacy]
+    steps:
+      - name: Preserve LF source anchors
+        shell: powershell
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Validate read-only codemod anchors
+        if: matrix.lane == 'anchors'
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-x64-combat-validation.ps1 -CheckOnly
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --exit-code -- src assets scripts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Apply codemods and exercise deterministic combat models
+        if: matrix.lane == 'combat'
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-x64-combat-validation.ps1 -SkipBuild
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Exercise legacy pulse economy
+        if: matrix.lane == 'legacy'
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/breach-flow-harness.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

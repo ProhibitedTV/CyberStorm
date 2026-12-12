@@ -1,0 +1,27 @@
+name: VirtualBox screenshot regression
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/vbox-common.ps1'
+      - 'scripts/vbox-screenshot-harness.ps1'
+      - '.github/workflows/vbox-screenshot-regression.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'scripts/vbox-common.ps1'
+      - 'scripts/vbox-screenshot-harness.ps1'
+      - '.github/workflows/vbox-screenshot-regression.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  screenshot-regression:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Exercise mocked screenshot publication
+        shell: powershell
+        run: ./scripts/vbox-screenshot-harness.ps1

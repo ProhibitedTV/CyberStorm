@@ -86,7 +86,8 @@ function Invoke-VBoxManage {
     param(
         [string[]]$Arguments,
         [int]$Attempt = 0,
-        [int]$TimeoutSeconds = 30
+        [int]$TimeoutSeconds = 30,
+        [switch]$NoRetry
     )
 
     $capturedLines = New-Object 'System.Collections.Generic.List[string]'
@@ -146,12 +147,12 @@ function Invoke-VBoxManage {
     }
 
     $message = $capturedLines -join [Environment]::NewLine
-    if ($Attempt -lt 5 -and (Test-VBoxTransientLockMessage -Message $message)) {
+    if (-not $NoRetry -and $Attempt -lt 5 -and (Test-VBoxTransientLockMessage -Message $message)) {
         Start-Sleep -Seconds (1 + $Attempt)
         return Invoke-VBoxManage -Arguments $Arguments -Attempt ($Attempt + 1) -TimeoutSeconds $TimeoutSeconds
     }
 
-    if ($Attempt -lt 3 -and (Test-VBoxBootstrapFailureMessage -Message $message)) {
+    if (-not $NoRetry -and $Attempt -lt 3 -and (Test-VBoxBootstrapFailureMessage -Message $message)) {
         Restart-VBoxBootstrapServices
         Start-Sleep -Seconds (2 + ($Attempt * 3))
         return Invoke-VBoxManage -Arguments $Arguments -Attempt ($Attempt + 1) -TimeoutSeconds $TimeoutSeconds
@@ -229,32 +230,47 @@ function Invoke-VmScreenshot {
         [string]$Context = 'vm screenshot'
     )
 
-    if (Test-Path -LiteralPath $OutputPath) {
-        Remove-Item -LiteralPath $OutputPath -Force
+    # Never publish evidence from a failed capture or an earlier invocation.
+    # Each attempt uses a private PNG in the destination directory.
+    $destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath)
+    $directory = [IO.Path]::GetDirectoryName($destination)
+    if (Test-Path -LiteralPath $destination) {
+        Remove-Item -LiteralPath $destination -Force -ErrorAction Stop
     }
 
+    $lastFailure = 'No screenshot was produced.'
     for ($attempt = 0; $attempt -lt 5; $attempt++) {
+        $candidate = Join-Path $directory ('.vbox-capture-{0}.png' -f [Guid]::NewGuid().ToString('N'))
         try {
             Ensure-VmReadyForCapture -Name $Name -Context ("{0} capture-ready probe" -f $Context)
-            Invoke-VBoxManage -Arguments @('controlvm', $Name, 'screenshotpng', $OutputPath) -TimeoutSeconds 45 | Out-Null
+            # Only the outer loop may retry captures: internal retries would reuse
+            # the candidate and could accept bytes written by a failed command.
+            Invoke-VBoxManage -Arguments @('controlvm', $Name, 'screenshotpng', $candidate) -TimeoutSeconds 45 -NoRetry | Out-Null
+
+            # Only inspect output after VBoxManage returns successfully.
+            for ($fileAttempt = 0; $fileAttempt -lt 20; $fileAttempt++) {
+                if ((Test-Path -LiteralPath $candidate -PathType Leaf) -and
+                    (Get-Item -LiteralPath $candidate).Length -gt 0) {
+                    [IO.File]::Move($candidate, $destination)
+                    return
+                }
+                Start-Sleep -Milliseconds 250
+            }
+            $lastFailure = 'VBoxManage returned successfully but produced no nonempty screenshot.'
         } catch {
-            if ($attempt -ge 4) {
-                throw
+            $lastFailure = $_.Exception.Message
+        } finally {
+            if (Test-Path -LiteralPath $candidate) {
+                Remove-Item -LiteralPath $candidate -Force -ErrorAction Stop
             }
         }
 
-        for ($fileAttempt = 0; $fileAttempt -lt 20; $fileAttempt++) {
-            if (Test-Path -LiteralPath $OutputPath) {
-                return
-            }
-
-            Start-Sleep -Milliseconds 250
+        if ($attempt -lt 4) {
+            Start-Sleep -Seconds 1
         }
-
-        Start-Sleep -Seconds 1
     }
 
-    throw ("VM screenshot was not created: {0}" -f $OutputPath)
+    throw ("VM screenshot was not created: {0} ({1}): {2}" -f $OutputPath, $Context, $lastFailure)
 }
 
 function Stop-VmIfRunning {
